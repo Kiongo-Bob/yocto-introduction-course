@@ -1,0 +1,62 @@
+# Ordered commands to reproduce the build and host-side verification.
+# Run in Bash, from the repository root or from hello-shared/.
+
+# --- Go to the project directory (works from the repo root or hello-shared/) ---
+cd "$(git rev-parse --show-toplevel)/hello-shared"
+
+# --- Environment setup: select the AArch64 cross toolchain ---
+# No paths are hardcoded. The first match below is used:
+#   1. CROSS_COMPILE already set, and ${CROSS_COMPILE}gcc is on PATH
+#   2. TOOLCHAIN_DIR set to a toolchain root (its bin/ is added to PATH)
+#   3. aarch64-linux-gnu-gcc (Debian/Ubuntu package) or aarch64-linux-gcc on PATH
+#   4. A Bootlin aarch64 toolchain found under $HOME or /opt
+# To install one: sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+# or extract a Bootlin aarch64 glibc toolchain and set TOOLCHAIN_DIR to it.
+if [ -n "${TOOLCHAIN_DIR:-}" ]; then
+    export PATH="$TOOLCHAIN_DIR/bin:$PATH"
+fi
+if [ -z "${CROSS_COMPILE:-}" ] || ! command -v "${CROSS_COMPILE}gcc" >/dev/null 2>&1; then
+    CROSS_COMPILE=
+    for p in aarch64-linux-gnu- aarch64-linux-; do
+        if command -v "${p}gcc" >/dev/null 2>&1; then CROSS_COMPILE=$p; break; fi
+    done
+fi
+if [ -z "$CROSS_COMPILE" ]; then
+    found=$(find "$HOME" /opt -maxdepth 6 \( -type f -o -type l \) -path '*/bin/aarch64-linux-gcc' 2>/dev/null | head -n 1)
+    if [ -n "$found" ]; then
+        export PATH="$(dirname "$found"):$PATH"
+        CROSS_COMPILE=aarch64-linux-
+    fi
+fi
+if [ -z "$CROSS_COMPILE" ]; then
+    echo "No AArch64 cross toolchain found: install one or set TOOLCHAIN_DIR" >&2
+    exit 1
+fi
+export CROSS_COMPILE
+echo "Using toolchain: $(command -v "${CROSS_COMPILE}gcc")"
+
+# --- Clean and build ---
+"${CROSS_COMPILE}gcc" --version
+make clean
+make
+
+# --- Architecture check ---
+file hello libmessage.so
+
+# --- Dynamic linkage: dependencies and runtime search path ---
+"${CROSS_COMPILE}readelf" -d hello
+"${CROSS_COMPILE}readelf" -d libmessage.so
+
+# --- Symbols: print_message undefined in hello, defined in libmessage.so; puts from libc ---
+"${CROSS_COMPILE}readelf" --dyn-syms -W hello | grep -E 'print_message|puts'
+"${CROSS_COMPILE}readelf" --dyn-syms -W libmessage.so | grep -E 'print_message|puts'
+
+# --- Requested program interpreter (runtime dynamic loader) ---
+"${CROSS_COMPILE}readelf" -l hello | grep -i interpreter
+
+# ==================================================================
+# OPTIONAL: target hardware (NOT run by the automated verifier)
+# ==================================================================
+# scp hello libmessage.so pi@<target-ip>:/home/pi/hello-shared/
+# ssh pi@<target-ip> 'cd /home/pi/hello-shared && ./hello'
+# Expected output: Hello from a shared library!
